@@ -47,6 +47,12 @@ Wallet debits must be linked to their FTW order and recorded atomically with the
 
 **How to apply:** Use an order-keyed idempotency check and require backend-confirmed Razorpay capture for mixed wallet/gateway checkouts. Keep older orders ineligible for automated wallet debits.
 
+The user specifies that the Admin panel handles failed-payment adjustments. For mixed Wallet+UPI checkouts, their requested behavior is to debit the wallet when the provisional FTW order is created, before Razorpay opens; successful settlement retries must not debit again.
+
+**Why:** The user prefers the wallet deduction to happen immediately at checkout, with failed-payment handling left to Admin.
+
+**How to apply:** Debit only for a newly created pending Razorpay checkout with a wallet portion, and keep the debit linked/idempotent by FTW order. Do not auto-repair historical orders.
+
 ## Webhook setup
 
 `POST /api/webhooks/razorpay` verifies `X-Razorpay-Signature` with `RAZORPAY_WEBHOOK_SECRET` and the raw request body, and processes only `payment.captured`. Return retryable 5xx responses for transient finalization failures; acknowledge unrelated events and manual-review cases.

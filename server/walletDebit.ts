@@ -21,6 +21,23 @@ export function isWalletDebitEligible({
   return !hasRazorpayOrder || razorpayVerified;
 }
 
+export function shouldDebitWalletAtCheckoutStart({
+  pendingRazorpayCreation,
+  paymentStatus,
+  walletAmount,
+}: {
+  pendingRazorpayCreation: boolean;
+  paymentStatus: unknown;
+  walletAmount: number;
+}): boolean {
+  return (
+    pendingRazorpayCreation &&
+    String(paymentStatus ?? "").toLowerCase() === "pending" &&
+    Number.isFinite(walletAmount) &&
+    walletAmount > 0
+  );
+}
+
 export async function debitWalletForOrder(
   model: WalletCustomerModel,
   customerId: string,

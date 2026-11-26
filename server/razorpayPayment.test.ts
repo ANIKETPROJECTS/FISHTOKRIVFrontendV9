@@ -12,7 +12,11 @@ import {
   shouldDeferRazorpayFailure,
   shouldValidatePrePaymentGuards,
 } from "./razorpayPayment";
-import { debitWalletForOrder, isWalletDebitEligible } from "./walletDebit";
+import {
+  debitWalletForOrder,
+  isWalletDebitEligible,
+  shouldDebitWalletAtCheckoutStart,
+} from "./walletDebit";
 
 test("successful Razorpay payments are fully paid for every delivery date/slot", () => {
   const cases = [
@@ -228,19 +232,38 @@ test("successful mixed Wallet ₹3 + UPI ₹1 settlement debits only ₹3", asyn
   assert.equal(model.customer.walletBalance, 7);
 });
 
-test("pending and failed payment states do not authorize a wallet debit", async () => {
+test("wallet is debited at provisional Razorpay order creation, before payment", async () => {
   const model = fakeWalletModel(10);
-  for (const paymentStatus of ["pending", "failed"]) {
-    if (isWalletDebitEligible({
-      paymentStatus,
-      hasRazorpayOrder: true,
-      razorpayVerified: false,
-      provisional: false,
-    })) {
-      await debitWalletForOrder(model, "customer", `#${paymentStatus}`, 3);
-    }
-  }
-  assert.equal(model.customer.walletBalance, 10);
+  assert.equal(shouldDebitWalletAtCheckoutStart({
+    pendingRazorpayCreation: true,
+    paymentStatus: "pending",
+    walletAmount: 3,
+  }), true);
+  assert.equal(isWalletDebitEligible({
+    paymentStatus: "pending",
+    hasRazorpayOrder: true,
+    razorpayVerified: false,
+    provisional: false,
+  }), false);
+  await debitWalletForOrder(model, "customer", "#FTW_PENDING", 3);
+  assert.equal(model.customer.walletBalance, 7);
+  assert.equal(model.customer.walletTransactions.length, 1);
+});
+
+test("failed settlement does not authorize a second wallet debit", async () => {
+  const model = fakeWalletModel(7);
+  assert.equal(shouldDebitWalletAtCheckoutStart({
+    pendingRazorpayCreation: true,
+    paymentStatus: "failed",
+    walletAmount: 3,
+  }), false);
+  assert.equal(isWalletDebitEligible({
+    paymentStatus: "failed",
+    hasRazorpayOrder: true,
+    razorpayVerified: false,
+    provisional: false,
+  }), false);
+  assert.equal(model.customer.walletBalance, 7);
   assert.equal(model.customer.walletTransactions.length, 0);
 });
 

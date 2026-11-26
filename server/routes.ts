@@ -14,7 +14,11 @@ import { insertCarouselSlideSchema, insertCategorySchema, insertSectionSchema, i
 import { SuperHubModel, SubHubModel, OtpModel } from "./adminDb";
 import { getHubModels } from "./hubConnections";
 import { CustomerDbModel } from "./customerDb";
-import { debitWalletForOrder, isWalletDebitEligible } from "./walletDebit";
+import {
+  debitWalletForOrder,
+  isWalletDebitEligible,
+  shouldDebitWalletAtCheckoutStart,
+} from "./walletDebit";
 import { computeExpiryDate, computeRemainingTime } from "./inventorySync";
 import {
   getCheckoutAvailableQuantity,
@@ -2419,6 +2423,21 @@ export async function registerRoutes(
       // must not be presented as a placed/paid order to the customer or downstream
       // systems until the capture has been verified.
       if (isPendingRazorpayCreation) {
+        if (shouldDebitWalletAtCheckoutStart({
+          pendingRazorpayCreation: isPendingRazorpayCreation,
+          paymentStatus: order.paymentStatus,
+          walletAmount: walletUsed,
+        })) {
+          if (!input.customerId) {
+            return res.status(400).json({ message: "A customer account is required to use wallet balance." });
+          }
+          await debitWalletForOrder(
+            CustomerDbModel,
+            String(input.customerId),
+            generatedOrderId,
+            walletUsed,
+          );
+        }
         return res.status(201).json(order);
       }
 
