@@ -51,7 +51,7 @@ The user specifies that the Admin panel handles failed-payment adjustments. For 
 
 **Why:** The user prefers the wallet deduction to happen immediately at checkout, with failed-payment handling left to Admin.
 
-**How to apply:** Debit only for a newly created pending Razorpay checkout with a wallet portion, and keep the debit linked/idempotent by FTW order. Do not auto-repair historical orders.
+**How to apply:** Debit only for a newly created pending Razorpay checkout with a wallet portion. Link the ledger row to the FTW order, but use the unique Razorpay order ID as the retry key because deleted provisional orders can cause FTW display IDs to be reused. Do not auto-repair historical orders.
 
 ## Webhook setup
 
