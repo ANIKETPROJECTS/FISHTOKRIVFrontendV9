@@ -218,6 +218,12 @@ test("successful mixed Wallet ₹3 + UPI ₹1 settlement debits only ₹3", asyn
     existingPayments: [{ mode: "wallet", amount: 3 }],
   });
   assert.equal(state.paymentStatus, "completed");
+  assert.equal(isWalletDebitEligible({
+    paymentStatus: state.paymentStatus,
+    hasRazorpayOrder: true,
+    razorpayVerified: true,
+    provisional: false,
+  }), true);
   assert.equal(await debitWalletForOrder(model, "customer", "#FTW2", 3), "debited");
   assert.equal(model.customer.walletBalance, 7);
 });

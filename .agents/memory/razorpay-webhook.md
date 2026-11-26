@@ -39,6 +39,14 @@ Only pending checkouts explicitly marked eligible by the new checkout flow may b
 
 **How to apply:** Before any production backfill of a legacy payment, inspect Admin orders for a manual replacement and get operator confirmation. Do not mutate production order data during code verification.
 
+## Wallet debit safety
+
+Wallet debits must be linked to their FTW order and recorded atomically with the customer balance change. Only newly eligible wallet orders may be debited; never retroactively adjust customer balances or transaction history for past orders.
+
+**Why:** Payment callbacks and retries can repeat, while silent balance changes on past orders can double-charge customers or conflict with Admin records.
+
+**How to apply:** Use an order-keyed idempotency check and require backend-confirmed Razorpay capture for mixed wallet/gateway checkouts. Keep older orders ineligible for automated wallet debits.
+
 ## Webhook setup
 
 `POST /api/webhooks/razorpay` verifies `X-Razorpay-Signature` with `RAZORPAY_WEBHOOK_SECRET` and the raw request body, and processes only `payment.captured`. Return retryable 5xx responses for transient finalization failures; acknowledge unrelated events and manual-review cases.

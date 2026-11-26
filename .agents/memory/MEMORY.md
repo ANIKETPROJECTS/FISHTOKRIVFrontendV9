@@ -6,6 +6,7 @@
 - [.replit userenv secrets exposure](dotreplit-secrets-check.md) — check .replit's [userenv.shared] for committed plaintext credentials during import setup; migrate to Secrets/env vars and rewrite via verifyAndReplaceDotReplit.
 - [Delivery charge checkout race](delivery-charge-race.md) — checkout must gate submit on `isHubReady`; async pincode-config fetch can otherwise let a ₹0 charge slip through.
 - [Razorpay payment recovery](razorpay-webhook.md) — Only captured payments complete orders; never acknowledge finalization until Mongo shows completed/paid.
+- [Wallet debit safety](razorpay-webhook.md) — wallet debits must be order-linked, idempotent, and limited to newly eligible orders; never adjust historical balances retroactively.
 - [TypeScript check heap limit](typescript-check-heap.md) — repository-wide tsc can exhaust Node memory here; use the production build as compile verification.
 - [Environment precedence](env-precedence.md) — keep ecosystem defaults intact; runtime Replit Secrets override them in the launcher.
 - [Preorder date-specific slots](preorder-date-slots.md) — preorder checkout selects a future date and filters slots by configured active weekdays.
