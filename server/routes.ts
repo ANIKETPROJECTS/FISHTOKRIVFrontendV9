@@ -14,6 +14,7 @@ import { insertCarouselSlideSchema, insertCategorySchema, insertSectionSchema, i
 import { SuperHubModel, SubHubModel, OtpModel } from "./adminDb";
 import { getHubModels } from "./hubConnections";
 import { CustomerDbModel } from "./customerDb";
+import { debitWalletForOrder, isWalletDebitEligible } from "./walletDebit";
 import { computeExpiryDate, computeRemainingTime } from "./inventorySync";
 import {
   getCheckoutAvailableQuantity,
@@ -791,10 +792,22 @@ export async function registerRoutes(
         !Number.isFinite(checkoutTotal) ||
         checkoutTotal <= 0 ||
         !Number.isFinite(walletAmount) ||
+        walletAmount < 0 ||
+        walletAmount >= checkoutTotal ||
         expectedAmountPaise <= 0 ||
         Math.round(amount * 100) !== expectedAmountPaise
       ) {
         return res.status(400).json({ message: "Payment amount does not match the checkout total." });
+      }
+      if (walletAmount > 0) {
+        const customerId = String(orderPayload.customerId ?? "");
+        if (!customerId) {
+          return res.status(400).json({ message: "A customer account is required to use wallet balance." });
+        }
+        const customer = await CustomerDbModel.findById(customerId).select("walletBalance").lean() as any;
+        if (!customer || Number(customer.walletBalance ?? 0) < walletAmount) {
+          return res.status(409).json({ message: "Insufficient wallet balance." });
+        }
       }
       if (orderPayload && typeof orderPayload === "object") {
         const hub = await getCheckoutHubModels(orderPayload.hubDbName);
@@ -972,6 +985,40 @@ export async function registerRoutes(
           new Error("The captured payment has not been saved to the order yet."),
           { statusCode: 503 },
         );
+      }
+      const walletAmount = (order.payments ?? [])
+        .filter((payment: any) => payment.mode === "wallet")
+        .reduce((sum: number, payment: any) => sum + Number(payment.amount ?? 0), 0);
+      if (walletAmount > 0) {
+        // Only checkouts created by the new wallet-debit flow may be debited.
+        // This prevents a delayed callback from changing old customer balances.
+        if (Number(order.walletDebitVersion) !== 1) {
+          await PendingCheckout.updateOne(
+            { razorpayOrderId },
+            {
+              $set: {
+                finalizationStatus: "finalized",
+                finalizationLockAt: null,
+                finalizedOrderId: order?.orderId ? String(order.orderId) : null,
+                lastFinalizationError: null,
+                lastAttemptAt: new Date(),
+              },
+            },
+          );
+          return order;
+        }
+        if (!isWalletDebitEligible({
+          paymentStatus: order.paymentStatus,
+          hasRazorpayOrder: true,
+          razorpayVerified: true,
+          provisional: false,
+        })) {
+          throw Object.assign(new Error("Wallet debit is not eligible before payment confirmation."), { statusCode: 503 });
+        }
+        if (!order.customerId || !order.orderId) {
+          throw Object.assign(new Error("Wallet debit is missing its customer or order reference."), { statusCode: 503 });
+        }
+        await debitWalletForOrder(CustomerDbModel, String(order.customerId), String(order.orderId), walletAmount);
       }
       await PendingCheckout.updateOne(
         { razorpayOrderId },
@@ -2304,7 +2351,23 @@ export async function registerRoutes(
         timeslotStart: input.timeslotStart ?? null,
         timeslotEnd: input.timeslotEnd ?? null,
         razorpayOrderId: verifiedRazorpayPayment?.orderId ?? input.razorpayOrderId ?? null,
+        walletDebitVersion: (input.payments ?? []).some((payment: any) => payment.mode === "wallet") ? 1 : null,
       };
+
+      const walletPayments = (input.payments ?? []).filter((payment: any) => payment.mode === "wallet");
+      const walletUsed = walletPayments.reduce((sum: number, payment: any) => sum + Number(payment.amount ?? 0), 0);
+      if (!Number.isFinite(walletUsed) || walletUsed < 0 || walletUsed > total) {
+        return res.status(400).json({ message: "Wallet amount does not match the order total." });
+      }
+      if (walletUsed > 0) {
+        if (!input.customerId) {
+          return res.status(400).json({ message: "A customer account is required to use wallet balance." });
+        }
+        const customer = await CustomerDbModel.findById(input.customerId).select("walletBalance").lean() as any;
+        if (!customer || Number(customer.walletBalance ?? 0) < walletUsed) {
+          return res.status(409).json({ message: "Insufficient wallet balance." });
+        }
+      }
 
       const OrderModel = getOrderModel();
       let order: any;
@@ -2436,18 +2499,20 @@ export async function registerRoutes(
         }
       }
 
-      // Deduct wallet balance — read from payments[].mode === "wallet" (admin-compatible)
-      const walletPayments = (input.payments ?? []).filter((p: any) => p.mode === "wallet");
-      const walletUsed = walletPayments.reduce((sum: number, p: any) => sum + Number(p.amount ?? 0), 0);
-      if (walletUsed > 0 && input.customerId) {
-        try {
-          await CustomerDbModel.findByIdAndUpdate(input.customerId, {
-            $inc: { walletBalance: -walletUsed },
-          });
-          console.log(`[Wallet] Deducted ₹${walletUsed} from customer ${input.customerId}`);
-        } catch (walletErr) {
-          console.error("[Wallet] Deduction error:", walletErr);
-        }
+      // Provisional/failed gateway orders never debit. Razorpay debits are applied
+      // by markFinalized only after the server verifies a captured payment.
+      const walletPaymentStatus = String(order.paymentStatus ?? input.paymentStatus ?? "");
+      if (
+        walletUsed > 0 &&
+        input.customerId &&
+        isWalletDebitEligible({
+          paymentStatus: walletPaymentStatus,
+          hasRazorpayOrder: Boolean(input.razorpayOrderId),
+          razorpayVerified: Boolean(verifiedRazorpayPayment),
+          provisional: isPendingRazorpayCreation,
+        })
+      ) {
+        await debitWalletForOrder(CustomerDbModel, String(input.customerId), generatedOrderId, walletUsed);
       }
 
       res.status(201).json(order);

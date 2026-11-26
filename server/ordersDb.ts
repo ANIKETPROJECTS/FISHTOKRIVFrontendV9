@@ -77,6 +77,7 @@ const orderSchema = new mongoose.Schema(
     inventoryReviewRequired: { type: Boolean, default: false },
     upiTransactionId: { type: String, default: null },
     razorpayOrderId: { type: String, default: null },
+    walletDebitVersion: { type: Number, default: null },
     pendingPaymentExpiresAt: { type: Date, default: null },
     createdAt: { type: Date, default: Date.now },
     updatedAt: { type: Date, default: Date.now },

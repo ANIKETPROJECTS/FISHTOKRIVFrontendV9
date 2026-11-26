@@ -12,6 +12,7 @@ import {
   shouldDeferRazorpayFailure,
   shouldValidatePrePaymentGuards,
 } from "./razorpayPayment";
+import { debitWalletForOrder, isWalletDebitEligible } from "./walletDebit";
 
 test("successful Razorpay payments are fully paid for every delivery date/slot", () => {
   const cases = [
@@ -179,4 +180,84 @@ test("FTW IDs and pre-ID online Razorpay orders are storefront orders", () => {
     true,
   );
   assert.equal(isFtwStorefrontOrder({ orderId: "#FTS202608051", source: "admin" }), false);
+});
+
+function fakeWalletModel(initialBalance: number) {
+  const customer: any = { walletBalance: initialBalance, walletTransactions: [] };
+  return {
+    customer,
+    async findOneAndUpdate(filter: any, update: any) {
+      const orderId = update.$push.walletTransactions.orderId;
+      if (
+        customer.walletBalance < update.$inc.walletBalance * -1 ||
+        customer.walletTransactions.some((entry: any) => entry.orderId === orderId)
+      ) return null;
+      customer.walletBalance += update.$inc.walletBalance;
+      customer.walletTransactions.push(update.$push.walletTransactions);
+      return customer;
+    },
+    async findOne() {
+      return customer;
+    },
+  };
+}
+
+test("wallet-only order debits its wallet payment once", async () => {
+  const model = fakeWalletModel(10);
+  assert.equal(await debitWalletForOrder(model, "customer", "#FTW1", 4), "debited");
+  assert.equal(model.customer.walletBalance, 6);
+  assert.equal(model.customer.walletTransactions.length, 1);
+});
+
+test("successful mixed Wallet ₹3 + UPI ₹1 settlement debits only ₹3", async () => {
+  const model = fakeWalletModel(10);
+  const state = buildSuccessfulRazorpayPaymentState({
+    total: 4,
+    paymentAmount: 1,
+    paymentId: "pay_1",
+    existingPayments: [{ mode: "wallet", amount: 3 }],
+  });
+  assert.equal(state.paymentStatus, "completed");
+  assert.equal(await debitWalletForOrder(model, "customer", "#FTW2", 3), "debited");
+  assert.equal(model.customer.walletBalance, 7);
+});
+
+test("pending and failed payment states do not authorize a wallet debit", async () => {
+  const model = fakeWalletModel(10);
+  for (const paymentStatus of ["pending", "failed"]) {
+    if (isWalletDebitEligible({
+      paymentStatus,
+      hasRazorpayOrder: true,
+      razorpayVerified: false,
+      provisional: false,
+    })) {
+      await debitWalletForOrder(model, "customer", `#${paymentStatus}`, 3);
+    }
+  }
+  assert.equal(model.customer.walletBalance, 10);
+  assert.equal(model.customer.walletTransactions.length, 0);
+});
+
+test("verified settlement retries do not debit or record a wallet transaction twice", async () => {
+  const model = fakeWalletModel(10);
+  assert.equal(isWalletDebitEligible({
+    paymentStatus: "completed",
+    hasRazorpayOrder: true,
+    razorpayVerified: true,
+    provisional: false,
+  }), true);
+  assert.equal(await debitWalletForOrder(model, "customer", "#FTW3", 3), "debited");
+  assert.equal(await debitWalletForOrder(model, "customer", "#FTW3", 3), "already-debited");
+  assert.equal(model.customer.walletBalance, 7);
+  assert.equal(model.customer.walletTransactions.length, 1);
+});
+
+test("insufficient wallet balance rejects the debit without changing records", async () => {
+  const model = fakeWalletModel(2);
+  await assert.rejects(
+    debitWalletForOrder(model, "customer", "#FTW4", 3),
+    /Insufficient wallet balance/,
+  );
+  assert.equal(model.customer.walletBalance, 2);
+  assert.equal(model.customer.walletTransactions.length, 0);
 });
