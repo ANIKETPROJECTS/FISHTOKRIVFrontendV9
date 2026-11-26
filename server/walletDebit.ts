@@ -43,12 +43,14 @@ export async function debitWalletForOrder(
   customerId: string,
   orderId: string,
   amount: number,
+  idempotencyKey = orderId,
 ): Promise<WalletDebitResult> {
-  if (!customerId || !orderId || !Number.isFinite(amount) || amount <= 0) {
+  if (!customerId || !orderId || !idempotencyKey || !Number.isFinite(amount) || amount <= 0) {
     throw new Error("Invalid wallet debit details.");
   }
 
   const debit = {
+    idempotencyKey,
     orderId,
     type: "debit",
     amount,
@@ -59,7 +61,7 @@ export async function debitWalletForOrder(
     {
       _id: customerId,
       walletBalance: { $gte: amount },
-      "walletTransactions.orderId": { $ne: orderId },
+      "walletTransactions.idempotencyKey": { $ne: idempotencyKey },
     },
     {
       $inc: { walletBalance: -amount },
@@ -71,14 +73,33 @@ export async function debitWalletForOrder(
 
   const customer = await model.findOne({ _id: customerId });
   if (!customer) throw new Error("Wallet customer was not found.");
-  const existing = (customer.walletTransactions ?? []).find(
-    (transaction: any) => transaction.orderId === orderId,
+  const transactions = customer.walletTransactions ?? [];
+  const existingByKey = transactions.find(
+    (transaction: any) => transaction.idempotencyKey === idempotencyKey,
   );
-  if (existing) {
-    if (existing.type === "debit" && Number(existing.amount) === amount) {
+  if (existingByKey) {
+    if (existingByKey.type === "debit" && Number(existingByKey.amount) === amount) {
       return "already-debited";
     }
-    throw new Error("A different wallet transaction already exists for this order.");
+    throw new Error("A different wallet transaction already exists for this checkout.");
   }
-  throw new Error("Insufficient wallet balance.");
+
+  // Older debits did not persist a gateway idempotency key. Preserve exact
+  // retries when amount and FTW order ID match; permit a new gateway checkout
+  // when a deleted provisional order caused that display ID to be reused.
+  const legacyDebit = idempotencyKey === orderId
+    ? transactions.find(
+        (transaction: any) =>
+          !transaction.idempotencyKey &&
+          transaction.orderId === orderId &&
+          transaction.type === "debit" &&
+          Number(transaction.amount) === amount,
+      )
+    : null;
+  if (legacyDebit) {
+    return "already-debited";
+  }
+  const currentBalance = Number(customer.walletBalance ?? 0);
+  if (currentBalance < amount) throw new Error("Insufficient wallet balance.");
+  throw new Error("Wallet debit could not be applied; please retry.");
 }

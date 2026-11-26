@@ -191,10 +191,10 @@ function fakeWalletModel(initialBalance: number) {
   return {
     customer,
     async findOneAndUpdate(filter: any, update: any) {
-      const orderId = update.$push.walletTransactions.orderId;
+      const idempotencyKey = update.$push.walletTransactions.idempotencyKey;
       if (
         customer.walletBalance < update.$inc.walletBalance * -1 ||
-        customer.walletTransactions.some((entry: any) => entry.orderId === orderId)
+        customer.walletTransactions.some((entry: any) => entry.idempotencyKey === idempotencyKey)
       ) return null;
       customer.walletBalance += update.$inc.walletBalance;
       customer.walletTransactions.push(update.$push.walletTransactions);
@@ -275,10 +275,34 @@ test("verified settlement retries do not debit or record a wallet transaction tw
     razorpayVerified: true,
     provisional: false,
   }), true);
-  assert.equal(await debitWalletForOrder(model, "customer", "#FTW3", 3), "debited");
-  assert.equal(await debitWalletForOrder(model, "customer", "#FTW3", 3), "already-debited");
+  assert.equal(await debitWalletForOrder(model, "customer", "#FTW3", 3, "order_3"), "debited");
+  assert.equal(await debitWalletForOrder(model, "customer", "#FTW3", 3, "order_3"), "already-debited");
   assert.equal(model.customer.walletBalance, 7);
   assert.equal(model.customer.walletTransactions.length, 1);
+});
+
+test("a new Razorpay checkout can reuse an FTW display ID without colliding with an older debit", async () => {
+  const model = fakeWalletModel(7);
+  model.customer.walletTransactions.push({
+    orderId: "#FTW5",
+    type: "debit",
+    amount: 3,
+  });
+  assert.equal(await debitWalletForOrder(model, "customer", "#FTW5", 5, "order_new"), "debited");
+  assert.equal(model.customer.walletBalance, 2);
+  assert.equal(model.customer.walletTransactions.length, 2);
+});
+
+test("a new Razorpay checkout with the same amount still uses its unique gateway key", async () => {
+  const model = fakeWalletModel(7);
+  model.customer.walletTransactions.push({
+    orderId: "#FTW6",
+    type: "debit",
+    amount: 3,
+  });
+  assert.equal(await debitWalletForOrder(model, "customer", "#FTW6", 3, "order_new"), "debited");
+  assert.equal(model.customer.walletBalance, 4);
+  assert.equal(model.customer.walletTransactions.length, 2);
 });
 
 test("insufficient wallet balance rejects the debit without changing records", async () => {

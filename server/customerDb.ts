@@ -97,6 +97,7 @@ const customerSchema = new mongoose.Schema({
   walletBalance: { type: Number, default: 0 },
   walletTransactions: {
     type: [{
+      idempotencyKey: { type: String, default: null },
       orderId: { type: String, required: true },
       type: { type: String, enum: ["debit"], required: true },
       amount: { type: Number, required: true },

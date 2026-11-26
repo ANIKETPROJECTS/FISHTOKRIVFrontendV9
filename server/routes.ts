@@ -1022,7 +1022,13 @@ export async function registerRoutes(
         if (!order.customerId || !order.orderId) {
           throw Object.assign(new Error("Wallet debit is missing its customer or order reference."), { statusCode: 503 });
         }
-        await debitWalletForOrder(CustomerDbModel, String(order.customerId), String(order.orderId), walletAmount);
+        await debitWalletForOrder(
+          CustomerDbModel,
+          String(order.customerId),
+          String(order.orderId),
+          walletAmount,
+          String(order.razorpayOrderId || order.orderId),
+        );
       }
       await PendingCheckout.updateOne(
         { razorpayOrderId },
@@ -2436,6 +2442,7 @@ export async function registerRoutes(
             String(input.customerId),
             generatedOrderId,
             walletUsed,
+            String(input.razorpayOrderId || generatedOrderId),
           );
         }
         return res.status(201).json(order);
