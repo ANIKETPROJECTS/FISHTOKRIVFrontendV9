@@ -21,3 +21,17 @@ mtime_ms = 1790779837520
 storage_uri = "gcs://replit-rams-assets-sisko/rams/assets/repl:9260a6a2-44d5-4ee5-960a-82e2de243a97/401feb66-6141-4349-ba8f-d8c734bf3d69/29fa1349-4a2d-4aef-ab31-80d648070adf"
 storage_version_token = "1790779861560379"
 content_type = "text/markdown"
+
+[[outputs]]
+id = "15g6EY_mwP_7f4m-4s4ED"
+uri = "file://attached_assets/fishtokri-logo.svg"
+type = "image"
+title = "FishTokri header logo (SVG)"
+description = "Downloadable vector logo extracted from the storefront header."
+logical_id = "c2af2d2f-4d81-4794-a228-7154c1b81bff"
+content_hash = "sha256:d1ce8051244f871499f55040094b41c236071b46eaa6da8d81d4415cc516867d"
+size = 8185
+mtime_ms = 1796391303203
+storage_uri = "gcs://replit-rams-assets-sisko/rams/assets/repl:9260a6a2-44d5-4ee5-960a-82e2de243a97/c2af2d2f-4d81-4794-a228-7154c1b81bff/90dfbed9-abc4-4090-9425-02ff79a0dd6f"
+storage_version_token = "1796391329205094"
+content_type = "image/svg+xml"
