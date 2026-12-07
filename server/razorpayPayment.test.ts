@@ -17,6 +17,7 @@ import {
   isWalletDebitEligible,
   shouldDebitWalletAtCheckoutStart,
 } from "./walletDebit";
+import { creditWalletForTopup } from "./walletTopup";
 
 test("successful Razorpay payments are fully paid for every delivery date/slot", () => {
   const cases = [
@@ -313,4 +314,56 @@ test("insufficient wallet balance rejects the debit without changing records", a
   );
   assert.equal(model.customer.walletBalance, 2);
   assert.equal(model.customer.walletTransactions.length, 0);
+});
+
+test("a captured wallet top-up credits balance and ledger exactly once on retries", async () => {
+  const customer: any = { walletBalance: 12, walletTransactions: [] };
+  const model: any = {
+    async findOneAndUpdate(filter: any, update: any) {
+      const key = update.$push.walletTransactions.idempotencyKey;
+      if (
+        filter._id !== "customer" ||
+        customer.walletTransactions.some((entry: any) => entry.idempotencyKey === key)
+      ) return null;
+      customer.walletBalance += update.$inc.walletBalance;
+      customer.walletTransactions.push(update.$push.walletTransactions);
+      return customer;
+    },
+    async findOne() {
+      return customer;
+    },
+  };
+
+  assert.deepEqual(await creditWalletForTopup(model, "customer", "order_topup_1", 50), {
+    status: "credited",
+    walletBalance: 62,
+  });
+  assert.deepEqual(await creditWalletForTopup(model, "customer", "order_topup_1", 50), {
+    status: "already-credited",
+    walletBalance: 62,
+  });
+  assert.equal(customer.walletTransactions.length, 1);
+});
+
+test("wallet top-up idempotency rejects a conflicting amount", async () => {
+  const customer: any = {
+    walletBalance: 62,
+    walletTransactions: [{
+      idempotencyKey: "wallet-topup:order_topup_1",
+      orderId: "TOPUP:order_topup_1",
+      type: "credit",
+      amount: 50,
+    }],
+  };
+  const model: any = {
+    async findOneAndUpdate() { return null; },
+    async findOne() { return customer; },
+  };
+
+  await assert.rejects(
+    creditWalletForTopup(model, "customer", "order_topup_1", 75),
+    /Could not safely apply/,
+  );
+  assert.equal(customer.walletBalance, 62);
+  assert.equal(customer.walletTransactions.length, 1);
 });

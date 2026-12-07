@@ -13,12 +13,13 @@ import { setImage, getImage, deleteImage } from "./imageStore";
 import { insertCarouselSlideSchema, insertCategorySchema, insertSectionSchema, insertComboSchema, insertCustomerAddressSchema, updateCustomerSchema, insertInventoryBatchSchema } from "@shared/schema";
 import { SuperHubModel, SubHubModel, OtpModel } from "./adminDb";
 import { getHubModels } from "./hubConnections";
-import { CustomerDbModel } from "./customerDb";
+import { CustomerDbModel, WalletTopupModel } from "./customerDb";
 import {
   debitWalletForOrder,
   isWalletDebitEligible,
   shouldDebitWalletAtCheckoutStart,
 } from "./walletDebit";
+import { creditWalletForTopup } from "./walletTopup";
 import { computeExpiryDate, computeRemainingTime } from "./inventorySync";
 import {
   getCheckoutAvailableQuantity,
@@ -64,6 +65,11 @@ function isRazorpayCancelTokenValid(token: unknown, storedHash: unknown): boolea
   const expectedHash = Buffer.from(storedHash, "hex");
   return suppliedHash.length === expectedHash.length && timingSafeEqual(suppliedHash, expectedHash);
 }
+
+const requireCustomer = (req: any, res: any, next: any) => {
+  if (req.session?.customerPhone) return next();
+  res.status(401).json({ message: "Not logged in" });
+};
 
 function getIndiaDateKey(date = new Date()): string {
   const parts = new Intl.DateTimeFormat("en-CA", {
@@ -1567,6 +1573,13 @@ export async function registerRoutes(
     }
 
     try {
+      const walletTopup = await WalletTopupModel.findOne({
+        razorpayOrderId: String(payment.order_id),
+      }).lean();
+      if (walletTopup) {
+        await finalizeWalletTopup(String(payment.order_id), String(payment.id));
+        return res.status(200).json({ message: "Wallet credited" });
+      }
       await finalizeCapturedRazorpayPayment(String(payment.order_id), String(payment.id));
       return res.status(200).json({ message: "OK" });
     } catch (error: any) {
@@ -1842,6 +1855,125 @@ export async function registerRoutes(
     } catch (err) {
       console.error("[Razorpay] verify error:", err);
       return res.status(500).json({ message: "Verification error" });
+    }
+  });
+
+  const finalizeWalletTopup = async (
+    razorpayOrderId: string,
+    razorpayPaymentId: string,
+    customerId?: string,
+  ) => {
+    if (!razorpay) throw new Error("Payment service not configured");
+    const topup = await WalletTopupModel.findOne({
+      razorpayOrderId,
+      ...(customerId ? { customerId } : {}),
+    }).lean() as any;
+    if (!topup) {
+      throw Object.assign(new Error("Wallet top-up was not found."), { statusCode: 404 });
+    }
+
+    const payment = await fetchVerifiedRazorpayPayment(razorpayOrderId, razorpayPaymentId);
+    if (!payment) {
+      throw Object.assign(new Error("Razorpay payment has not been captured."), { statusCode: 400 });
+    }
+    if (
+      payment.amountPaise !== Number(topup.amountPaise) ||
+      payment.currency !== topup.currency ||
+      payment.currency !== "INR"
+    ) {
+      throw Object.assign(new Error("Payment amount does not match this wallet top-up."), { statusCode: 400 });
+    }
+
+    const credit = await creditWalletForTopup(
+      CustomerDbModel,
+      String(topup.customerId),
+      razorpayOrderId,
+      Number(topup.amountPaise) / 100,
+    );
+
+    await WalletTopupModel.updateOne(
+      { razorpayOrderId, customerId: topup.customerId },
+      {
+        $set: {
+          razorpayPaymentId,
+          status: "credited",
+          creditedAt: topup.creditedAt ?? new Date(),
+        },
+      },
+    );
+
+    return {
+      credited: true,
+      amount: Number(topup.amountPaise) / 100,
+      walletBalance: credit.walletBalance,
+    };
+  };
+
+  app.post("/api/wallet/topups/create", requireCustomer, async (req, res) => {
+    if (!razorpay) return res.status(503).json({ message: "Payment service not configured" });
+    try {
+      const amount = Number(req.body?.amount);
+      const amountPaise = Math.round(amount * 100);
+      if (!Number.isFinite(amount) || amount < 1 || amount > 100000 || Math.abs(amount * 100 - amountPaise) > 0.001) {
+        return res.status(400).json({ message: "Enter an amount from ₹1 to ₹1,00,000, with up to two decimal places." });
+      }
+      const customer = await CustomerDbModel.findOne({ phone: req.session.customerPhone }).select("_id phone name email").lean() as any;
+      if (!customer) return res.status(404).json({ message: "Customer account not found." });
+
+      const order = await razorpay.orders.create({
+        amount: amountPaise,
+        currency: "INR",
+        receipt: `wt_${randomBytes(12).toString("hex")}`,
+        notes: { purpose: "fishtokri_wallet_topup", customer_id: String(customer._id) },
+      });
+      await WalletTopupModel.create({
+        razorpayOrderId: order.id,
+        customerId: customer._id,
+        amountPaise,
+        currency: "INR",
+        status: "pending",
+      });
+      return res.json({
+        orderId: order.id,
+        amount: order.amount,
+        currency: order.currency,
+        keyId: process.env.RAZORPAY_KEY_ID,
+        prefill: {
+          name: customer.name ?? "",
+          email: customer.email ?? "",
+          contact: customer.phone,
+        },
+      });
+    } catch (error: any) {
+      console.error("[Wallet top-up] Could not create payment order:", error?.message ?? error);
+      return res.status(503).json({ message: "Could not prepare wallet payment. Please try again." });
+    }
+  });
+
+  app.post("/api/wallet/topups/confirm", requireCustomer, async (req, res) => {
+    const { orderId, paymentId, signature } = req.body ?? {};
+    if (!orderId || !paymentId || !signature) {
+      return res.status(400).json({ message: "Payment confirmation details are missing." });
+    }
+    try {
+      const customer = await CustomerDbModel.findOne({ phone: req.session.customerPhone }).select("_id").lean() as any;
+      if (!customer) return res.status(404).json({ message: "Customer account not found." });
+      const secret = process.env.RAZORPAY_KEY_SECRET!;
+      const expected = createHmac("sha256", secret).update(`${orderId}|${paymentId}`).digest("hex");
+      const suppliedBuffer = Buffer.from(String(signature));
+      const expectedBuffer = Buffer.from(expected);
+      if (suppliedBuffer.length !== expectedBuffer.length || !timingSafeEqual(suppliedBuffer, expectedBuffer)) {
+        return res.status(400).json({ message: "Razorpay payment signature is invalid." });
+      }
+      const result = await finalizeWalletTopup(String(orderId), String(paymentId), String(customer._id));
+      return res.json(result);
+    } catch (error: any) {
+      console.error("[Wallet top-up] Confirmation failed:", error?.message ?? error);
+      return res.status(error?.statusCode ?? 503).json({
+        message: error?.statusCode === 400
+          ? error.message
+          : "Payment is still being confirmed. Please refresh your wallet before retrying.",
+      });
     }
   });
 
@@ -3131,11 +3263,6 @@ export async function registerRoutes(
   });
 
   // ── Customer auth & profile routes ──────────────────────────────────────
-
-  const requireCustomer = (req: any, res: any, next: any) => {
-    if (req.session?.customerPhone) return next();
-    res.status(401).json({ message: "Not logged in" });
-  };
 
   app.post("/api/customer/request-otp", async (req, res) => {
     const { phone } = req.body;

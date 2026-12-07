@@ -99,7 +99,7 @@ const customerSchema = new mongoose.Schema({
     type: [{
       idempotencyKey: { type: String, default: null },
       orderId: { type: String, required: true },
-      type: { type: String, enum: ["debit"], required: true },
+      type: { type: String, enum: ["debit", "credit"], required: true },
       amount: { type: Number, required: true },
       description: { type: String, default: "" },
       createdAt: { type: Date, default: Date.now },
@@ -117,3 +117,21 @@ const customerSchema = new mongoose.Schema({
 export const CustomerDbModel =
   customerConnection.models.Customer ||
   customerConnection.model("Customer", customerSchema);
+
+const walletTopupSchema = new mongoose.Schema(
+  {
+    razorpayOrderId: { type: String, required: true, unique: true },
+    razorpayPaymentId: { type: String, default: null, index: true },
+    customerId: { type: mongoose.Schema.Types.ObjectId, required: true, index: true },
+    amountPaise: { type: Number, required: true },
+    currency: { type: String, default: "INR" },
+    status: { type: String, enum: ["pending", "credited"], default: "pending", index: true },
+    createdAt: { type: Date, default: Date.now },
+    creditedAt: { type: Date, default: null },
+  },
+  { versionKey: false },
+);
+
+export const WalletTopupModel =
+  customerConnection.models.WalletTopup ||
+  customerConnection.model("WalletTopup", walletTopupSchema, "wallet_topups");

@@ -17,7 +17,14 @@ import {
   AlertDialogHeader,
   AlertDialogTitle,
 } from "@/components/ui/alert-dialog";
-import { Dialog, DialogContent } from "@/components/ui/dialog";
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from "@/components/ui/dialog";
 import scooterImg from "@assets/animation-original_(51)_1779950354153.png";
 import whatsappIcon from "@assets/logo_(16)_1779950540352.png";
 import callIcon from "@assets/call_(2)_1779950579819.png";
@@ -857,6 +864,9 @@ export default function Profile() {
   const [ordersSubTab, setOrdersSubTab] = useState<OrdersSubTab>("current");
   const [otpModalOpen, setOtpModalOpen] = useState(false);
   const [logoutConfirmOpen, setLogoutConfirmOpen] = useState(false);
+  const [walletTopupOpen, setWalletTopupOpen] = useState(false);
+  const [walletTopupAmount, setWalletTopupAmount] = useState("");
+  const [walletTopupSubmitting, setWalletTopupSubmitting] = useState(false);
 
   const [editingProfile, setEditingProfile] = useState(false);
   const [draftProfile, setDraftProfile] = useState({ name: "", email: "", dateOfBirth: "" });
@@ -888,6 +898,108 @@ export default function Profile() {
   const clearFilters = () => {
     setFilters(emptyFilters);
     setCurrentPage(1);
+  };
+
+  const startWalletTopup = async () => {
+    const amount = Number(walletTopupAmount);
+    if (!Number.isFinite(amount) || amount < 1 || amount > 100000 || Math.round(amount * 100) !== amount * 100) {
+      toast({ title: "Enter an amount from ₹1 to ₹1,00,000", description: "Use up to two decimal places.", variant: "destructive" });
+      return;
+    }
+
+    setWalletTopupSubmitting(true);
+    try {
+      if (!(window as any).Razorpay) {
+        await new Promise<void>((resolve, reject) => {
+          const existing = document.querySelector<HTMLScriptElement>('script[src="https://checkout.razorpay.com/v1/checkout.js"]');
+          if (existing) {
+            existing.addEventListener("load", () => resolve(), { once: true });
+            existing.addEventListener("error", () => reject(new Error("Could not load Razorpay checkout.")), { once: true });
+            return;
+          }
+          const script = document.createElement("script");
+          script.src = "https://checkout.razorpay.com/v1/checkout.js";
+          script.async = true;
+          script.onload = () => resolve();
+          script.onerror = () => reject(new Error("Could not load Razorpay checkout."));
+          document.body.appendChild(script);
+        });
+      }
+
+      const createResponse = await fetch("/api/wallet/topups/create", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        credentials: "include",
+        body: JSON.stringify({ amount }),
+      });
+      const paymentOrder = await createResponse.json().catch(() => ({}));
+      if (!createResponse.ok) throw new Error(paymentOrder.message || "Could not start wallet payment.");
+
+      setWalletTopupOpen(false);
+      const checkout = new (window as any).Razorpay({
+        key: paymentOrder.keyId,
+        amount: paymentOrder.amount,
+        currency: paymentOrder.currency,
+        name: "FishTokri",
+        description: `Add ₹${amount.toLocaleString("en-IN")} to wallet`,
+        order_id: paymentOrder.orderId,
+        prefill: paymentOrder.prefill,
+        theme: { color: "#364F9F" },
+        modal: {
+          ondismiss: () => setWalletTopupSubmitting(false),
+        },
+        handler: async (response: { razorpay_order_id: string; razorpay_payment_id: string; razorpay_signature: string }) => {
+          try {
+            const confirmResponse = await fetch("/api/wallet/topups/confirm", {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              credentials: "include",
+              body: JSON.stringify({
+                orderId: response.razorpay_order_id,
+                paymentId: response.razorpay_payment_id,
+                signature: response.razorpay_signature,
+              }),
+            });
+            const confirmation = await confirmResponse.json().catch(() => ({}));
+            if (!confirmResponse.ok) {
+              await refetch();
+              queryClient.invalidateQueries({ queryKey: ["/api/customer/me"] });
+              toast({
+                title: "Payment received; wallet update is pending",
+                description: "Please refresh your profile shortly. Do not pay again for this top-up.",
+                variant: "destructive",
+              });
+              return;
+            }
+            await refetch();
+            queryClient.invalidateQueries({ queryKey: ["/api/customer/me"] });
+            setWalletTopupAmount("");
+            toast({ title: `₹${Number(confirmation.amount).toLocaleString("en-IN")} added to your wallet` });
+          } catch {
+            await refetch();
+            toast({
+              title: "Payment received; wallet update is pending",
+              description: "Please refresh your profile shortly. Do not pay again for this top-up.",
+              variant: "destructive",
+            });
+          } finally {
+            setWalletTopupSubmitting(false);
+          }
+        },
+      });
+      checkout.on("payment.failed", (event: any) => {
+        setWalletTopupSubmitting(false);
+        toast({
+          title: "Wallet payment failed",
+          description: event?.error?.description || "No money was added to your wallet.",
+          variant: "destructive",
+        });
+      });
+      checkout.open();
+    } catch (error: any) {
+      setWalletTopupSubmitting(false);
+      toast({ title: error?.message || "Could not start wallet payment.", variant: "destructive" });
+    }
   };
 
   useEffect(() => {
@@ -1099,19 +1211,30 @@ export default function Profile() {
             </Button>
             <h1 className="text-xl sm:text-2xl font-medium text-foreground tracking-tight truncate">My Profile</h1>
           </div>
-          <div className="flex items-center gap-2 shrink-0 bg-white border border-blue-100 rounded-2xl px-3 py-2 shadow-sm">
-            <img
-              src={walletIconImg}
-              alt="Wallet"
-              className="w-6 h-6 object-contain shrink-0"
-              style={{ filter: BRAND_BLUE_FILTER }}
-            />
-            <div className="min-w-0">
-              <p className="text-[10px] text-muted-foreground font-medium leading-none mb-0.5 whitespace-nowrap">Fishtokri Wallet</p>
-              <p className="text-sm font-bold leading-none whitespace-nowrap" style={{ color: "#364F9F" }}>
-                ₹{(customer.walletBalance ?? 0).toLocaleString("en-IN")}
-              </p>
+          <div className="flex items-center gap-2 shrink-0">
+            <div className="flex items-center gap-2 bg-white border border-blue-100 rounded-2xl px-3 py-2 shadow-sm">
+              <img
+                src={walletIconImg}
+                alt="Wallet"
+                className="w-6 h-6 object-contain shrink-0"
+                style={{ filter: BRAND_BLUE_FILTER }}
+              />
+              <div className="min-w-0">
+                <p className="text-[10px] text-muted-foreground font-medium leading-none mb-0.5 whitespace-nowrap">Fishtokri Wallet</p>
+                <p className="text-sm font-bold leading-none whitespace-nowrap" style={{ color: "#364F9F" }}>
+                  ₹{(customer.walletBalance ?? 0).toLocaleString("en-IN")}
+                </p>
+              </div>
             </div>
+            <Button
+              type="button"
+              onClick={() => setWalletTopupOpen(true)}
+              className="rounded-xl bg-[#364F9F] text-white px-3 h-10 text-xs sm:text-sm whitespace-nowrap"
+              data-testid="button-add-wallet-money"
+            >
+              <Plus className="w-4 h-4 mr-1" />
+              Add Money
+            </Button>
           </div>
         </div>
 
@@ -1564,6 +1687,46 @@ export default function Profile() {
       </main>
 
       <Footer />
+
+      <Dialog open={walletTopupOpen} onOpenChange={(open) => {
+        if (!walletTopupSubmitting) setWalletTopupOpen(open);
+      }}>
+        <DialogContent className="max-w-sm rounded-3xl">
+          <DialogHeader>
+            <DialogTitle style={{ color: "#364F9F" }}>Add money to your wallet</DialogTitle>
+            <DialogDescription>
+              Pay securely with Razorpay. Your wallet is credited after payment is confirmed.
+            </DialogDescription>
+          </DialogHeader>
+          <div className="space-y-2 py-2">
+            <Label htmlFor="wallet-topup-amount">Amount (₹)</Label>
+            <Input
+              id="wallet-topup-amount"
+              type="number"
+              inputMode="decimal"
+              min="1"
+              max="100000"
+              step="0.01"
+              value={walletTopupAmount}
+              onChange={(event) => setWalletTopupAmount(event.target.value)}
+              placeholder="Enter amount"
+              data-testid="input-wallet-topup-amount"
+            />
+            <p className="text-xs text-muted-foreground">Minimum ₹1; maximum ₹1,00,000.</p>
+          </div>
+          <DialogFooter>
+            <Button
+              type="button"
+              disabled={walletTopupSubmitting || !walletTopupAmount}
+              onClick={startWalletTopup}
+              className="w-full rounded-xl bg-[#364F9F] text-white"
+              data-testid="button-continue-wallet-topup"
+            >
+              {walletTopupSubmitting ? "Opening secure payment…" : "Continue to payment"}
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
 
       {/* Logout confirmation dialog */}
       <AlertDialog open={logoutConfirmOpen} onOpenChange={setLogoutConfirmOpen}>
