@@ -902,8 +902,8 @@ export default function Profile() {
 
   const startWalletTopup = async () => {
     const amount = Number(walletTopupAmount);
-    if (!Number.isFinite(amount) || amount < 1 || amount > 100000 || Math.round(amount * 100) !== amount * 100) {
-      toast({ title: "Enter an amount from ₹1 to ₹1,00,000", description: "Use up to two decimal places.", variant: "destructive" });
+    if (!Number.isSafeInteger(amount) || amount < 1 || amount > 100000) {
+      toast({ title: "Enter a whole amount from ₹1 to ₹1,00,000", variant: "destructive" });
       return;
     }
 
@@ -1724,17 +1724,25 @@ export default function Profile() {
             <Label htmlFor="wallet-topup-amount">Amount (₹)</Label>
             <Input
               id="wallet-topup-amount"
-              type="number"
-              inputMode="decimal"
-              min="1"
-              max="100000"
-              step="0.01"
+              type="text"
+              inputMode="numeric"
+              pattern="[0-9]*"
+              maxLength={6}
               value={walletTopupAmount}
-              onChange={(event) => setWalletTopupAmount(event.target.value)}
+              onChange={(event) => {
+                if (/^[0-9]*$/.test(event.target.value)) setWalletTopupAmount(event.target.value);
+              }}
+              onPaste={(event) => {
+                if (!/^[0-9]*$/.test(event.clipboardData.getData("text"))) event.preventDefault();
+              }}
+              onKeyDown={(event) => {
+                if (event.ctrlKey || event.metaKey || event.altKey) return;
+                if (event.key.length === 1 && !/[0-9]/.test(event.key)) event.preventDefault();
+              }}
               placeholder="Enter amount"
               data-testid="input-wallet-topup-amount"
             />
-            <p className="text-xs text-muted-foreground">Minimum ₹1; maximum ₹1,00,000.</p>
+            <p className="text-xs text-muted-foreground">Enter a whole amount only. Minimum ₹1; maximum ₹1,00,000.</p>
           </div>
           <DialogFooter>
             <Button

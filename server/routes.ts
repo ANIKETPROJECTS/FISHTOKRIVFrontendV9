@@ -1954,8 +1954,8 @@ export async function registerRoutes(
     try {
       const amount = Number(req.body?.amount);
       const amountPaise = Math.round(amount * 100);
-      if (!Number.isFinite(amount) || amount < 1 || amount > 100000 || Math.abs(amount * 100 - amountPaise) > 0.001) {
-        return res.status(400).json({ message: "Enter an amount from ₹1 to ₹1,00,000, with up to two decimal places." });
+      if (!Number.isSafeInteger(amount) || amount < 1 || amount > 100000) {
+        return res.status(400).json({ message: "Enter a whole amount from ₹1 to ₹1,00,000." });
       }
       const customer = await CustomerDbModel.findOne({ phone: req.session.customerPhone }).select("_id phone name email").lean() as any;
       if (!customer) return res.status(404).json({ message: "Customer account not found." });
