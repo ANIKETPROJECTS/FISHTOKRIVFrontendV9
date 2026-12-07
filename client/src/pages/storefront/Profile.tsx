@@ -1233,7 +1233,7 @@ export default function Profile() {
             </Button>
             <h1 className="text-xl sm:text-2xl font-medium text-foreground tracking-tight truncate">My Profile</h1>
           </div>
-          <div className="flex items-center gap-2 shrink-0">
+          <div className="flex flex-col items-end gap-2 shrink-0 sm:flex-row sm:items-center">
             <div className="flex items-center gap-2 bg-white border border-blue-100 rounded-2xl px-3 py-2 shadow-sm">
               <img
                 src={walletIconImg}
