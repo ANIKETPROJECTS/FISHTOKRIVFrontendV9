@@ -1564,6 +1564,46 @@ export async function registerRoutes(
     }
 
     const event = req.body;
+    if (event.event === "payment.failed") {
+      const failedPayment = event.payload?.payment?.entity;
+      if (!failedPayment?.id || !failedPayment?.order_id) {
+        return res.status(400).json({ message: "Invalid payment payload" });
+      }
+      try {
+        const walletTopup = await WalletTopupModel.findOne({
+          razorpayOrderId: String(failedPayment.order_id),
+        }).lean() as any;
+        if (!walletTopup || !razorpay) {
+          return res.status(200).json({ message: "No wallet top-up to update" });
+        }
+
+        const verifiedAttempt = await (razorpay as any).payments.fetch(String(failedPayment.id));
+        if (verifiedAttempt.order_id !== String(failedPayment.order_id)) {
+          return res.status(200).json({ message: "Payment does not belong to a wallet top-up" });
+        }
+        if (verifiedAttempt.status === "captured") {
+          await finalizeWalletTopup(String(failedPayment.order_id), String(failedPayment.id));
+          return res.status(200).json({ message: "Wallet credited after capture verification" });
+        }
+        if (verifiedAttempt.status === "failed") {
+          await WalletTopupModel.updateOne(
+            { razorpayOrderId: String(failedPayment.order_id), status: { $ne: "credited" } },
+            {
+              $set: {
+                status: "failed",
+                failureCode: String(verifiedAttempt.error_code ?? ""),
+                failureDescription: String(verifiedAttempt.error_description ?? "Razorpay payment failed"),
+                failedAt: new Date(),
+              },
+            },
+          );
+        }
+        return res.status(200).json({ message: "Payment failure recorded; wallet remains unchanged" });
+      } catch (error: any) {
+        console.error("[Razorpay webhook] Wallet failure update failed:", error?.message ?? "unknown error");
+        return res.status(503).json({ message: "Payment status update will be retried" });
+      }
+    }
     if (event.event !== "payment.captured") {
       return res.status(200).json({ message: "Event ignored" });
     }
@@ -1974,6 +2014,50 @@ export async function registerRoutes(
           ? error.message
           : "Payment is still being confirmed. Please refresh your wallet before retrying.",
       });
+    }
+  });
+
+  app.post("/api/wallet/topups/report-failed", requireCustomer, async (req, res) => {
+    if (!razorpay) return res.status(503).json({ message: "Payment service not configured" });
+    const { orderId, paymentId } = req.body ?? {};
+    if (!orderId || !paymentId) {
+      return res.status(400).json({ message: "Payment reference is missing." });
+    }
+    try {
+      const customer = await CustomerDbModel.findOne({ phone: req.session.customerPhone }).select("_id").lean() as any;
+      if (!customer) return res.status(404).json({ message: "Customer account not found." });
+      const topup = await WalletTopupModel.findOne({
+        razorpayOrderId: String(orderId),
+        customerId: String(customer._id),
+      }).lean() as any;
+      if (!topup) return res.status(404).json({ message: "Wallet top-up was not found." });
+
+      const payment = await (razorpay as any).payments.fetch(String(paymentId));
+      if (String(payment.order_id) !== String(orderId)) {
+        return res.status(400).json({ message: "Payment does not match this wallet top-up." });
+      }
+      if (payment.status === "captured") {
+        const result = await finalizeWalletTopup(String(orderId), String(paymentId), String(customer._id));
+        return res.json({ status: "credited", ...result });
+      }
+      if (payment.status === "failed") {
+        await WalletTopupModel.updateOne(
+          { razorpayOrderId: String(orderId), customerId: String(customer._id), status: { $ne: "credited" } },
+          {
+            $set: {
+              status: "failed",
+              failureCode: String(payment.error_code ?? ""),
+              failureDescription: String(payment.error_description ?? "Razorpay payment failed"),
+              failedAt: new Date(),
+            },
+          },
+        );
+        return res.json({ status: "failed", credited: false });
+      }
+      return res.status(202).json({ status: "pending", credited: false });
+    } catch (error: any) {
+      console.error("[Wallet top-up] Failed-payment check failed:", error?.message ?? error);
+      return res.status(503).json({ message: "Could not confirm payment status yet." });
     }
   });
 

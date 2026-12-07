@@ -125,9 +125,12 @@ const walletTopupSchema = new mongoose.Schema(
     customerId: { type: mongoose.Schema.Types.ObjectId, required: true, index: true },
     amountPaise: { type: Number, required: true },
     currency: { type: String, default: "INR" },
-    status: { type: String, enum: ["pending", "credited"], default: "pending", index: true },
+    status: { type: String, enum: ["pending", "failed", "credited"], default: "pending", index: true },
+    failureCode: { type: String, default: null },
+    failureDescription: { type: String, default: null },
     createdAt: { type: Date, default: Date.now },
     creditedAt: { type: Date, default: null },
+    failedAt: { type: Date, default: null },
   },
   { versionKey: false },
 );

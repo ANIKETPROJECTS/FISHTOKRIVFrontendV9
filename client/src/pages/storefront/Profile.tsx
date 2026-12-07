@@ -965,8 +965,10 @@ export default function Profile() {
               await refetch();
               queryClient.invalidateQueries({ queryKey: ["/api/customer/me"] });
               toast({
-                title: "Payment received; wallet update is pending",
-                description: "Please refresh your profile shortly. Do not pay again for this top-up.",
+                title: "Wallet was not credited",
+                description: confirmResponse.status >= 500
+                  ? "Razorpay confirmation is still being checked. Refresh your wallet before trying again."
+                  : "Razorpay has not confirmed a captured payment. If your bank shows a debit, wait for the payment status to update before retrying.",
                 variant: "destructive",
               });
               return;
@@ -978,8 +980,8 @@ export default function Profile() {
           } catch {
             await refetch();
             toast({
-              title: "Payment received; wallet update is pending",
-              description: "Please refresh your profile shortly. Do not pay again for this top-up.",
+              title: "Wallet was not credited yet",
+              description: "Payment confirmation could not be reached. Refresh your wallet before trying again.",
               variant: "destructive",
             });
           } finally {
@@ -989,6 +991,26 @@ export default function Profile() {
       });
       checkout.on("payment.failed", (event: any) => {
         setWalletTopupSubmitting(false);
+        const failedOrderId = event?.error?.metadata?.order_id;
+        const failedPaymentId = event?.error?.metadata?.payment_id;
+        if (failedOrderId && failedPaymentId) {
+          void fetch("/api/wallet/topups/report-failed", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            credentials: "include",
+            body: JSON.stringify({ orderId: failedOrderId, paymentId: failedPaymentId }),
+          }).then(async (response) => {
+            if (!response.ok) return;
+            const result = await response.json().catch(() => ({}));
+            if (result.status === "credited") {
+              await refetch();
+              queryClient.invalidateQueries({ queryKey: ["/api/customer/me"] });
+              toast({ title: `₹${Number(result.amount).toLocaleString("en-IN")} added to your wallet` });
+            }
+          }).catch(() => {
+            // The signed Razorpay webhook remains the recovery path if this call fails.
+          });
+        }
         toast({
           title: "Wallet payment failed",
           description: event?.error?.description || "No money was added to your wallet.",
